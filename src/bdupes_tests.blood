@@ -44,9 +44,25 @@ test "only repeated files stay" {
 }
 
 test "hard links count once" {
-    let kept = drop_same_file([candidate(0, 9, 1, 7), candidate(1, 9, 1, 7), candidate(2, 9, 1, 8)])
+    let kept = drop_same_file(Found {}, [candidate(0, 9, 1, 7), candidate(1, 9, 1, 7), candidate(2, 9, 1, 8)])
     assert kept.len() == 2
     assert kept[0].file == 0
+}
+
+test "files without a real id are only the same if the path is" {
+    let found = Found { dirs: ["Z:\\"], files: [] }
+    for name in ["a", "b", "A"] { found.files.push(Item { dir: 0, name: name.clone(), size: 9 }) }
+    for id in [std.u64.MAX, 0] {
+        let kept = drop_same_file(found, [candidate(0, 9, 1, id), candidate(1, 9, 1, id), candidate(2, 9, 1, id)])
+        assert kept.len() == 2
+        assert kept[0].file == 0
+        assert kept[1].file == 1
+    }
+}
+
+test "a repeated id does not hide different files" {
+    let kept = drop_same_file(Found {}, [candidate(0, 9, 1, 7), candidate(1, 9, 2, 7), candidate(2, 9, 1, 7), candidate(3, 8, 1, 7)])
+    assert kept.len() == 3
 }
 
 test "long paths" {
@@ -66,6 +82,34 @@ test "names go to Windows and back" {
     let back = ""
     push_wide(mut back, bytes)
     assert back == "añ€😀.txt"
+}
+
+@overflow(wrap)
+priv fn next(mut state: u64) -> u64 {
+    state = state * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407
+    state >> 33
+}
+
+/// Half of the units are surrogates, so that broken pairs come up all the time.
+test "random names never stop the program" (seed: u64) {
+    let state = seed
+    for _ in 0..100 {
+        let bytes: Vec<u8> = []
+        let len = next(mut state) % 40
+        while bytes.len() < len {
+            bytes.push((next(mut state) & 0xFF).to_u8())
+            let high = next(mut state)
+            bytes.push(if high & 256 != 0 { 0xD8 | (high & 7).to_u8() } else { (high & 0xFF).to_u8() })
+        }
+        // Every cut, odd ones too.
+        for cut in 0..bytes.len() + 1 {
+            let out = ""
+            push_wide(mut out, bytes.view_of()[0..cut])
+            let letters: u64 = 0
+            for _ in out.chars() { letters += 1 }
+            assert letters <= cut / 2
+        }
+    }
 }
 
 test "json text" {

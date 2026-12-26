@@ -8,6 +8,7 @@ const BLOCK: u64 = 1_048_576
 @derive(Copy, Eq, Show)
 pub struct Print { a: u64, b: u64 }
 
+@derive(Copy)
 pub struct Candidate {
     pub file: u32
     pub size: u64
@@ -63,18 +64,28 @@ pub fn keep_repeated(move all: Vec<Candidate>) -> Vec<Candidate> {
     out
 }
 
+/// Windows answers 0 when the file system has no ids, and -1 (FILE_INVALID_FILE_ID) when the id does not fit.
+priv fn has_id(c: Candidate) -> bool { c.id != 0 && c.id != std.u64.MAX }
+
 /// Two names of one file on disk (hard links, or a folder given twice) take space once: keep one.
-pub fn drop_same_file(move all: Vec<Candidate>) -> Vec<Candidate> {
+/// Without a real id only the same path is surely the same file. Some systems repeat ids (ReFS), so
+/// the size and the content read so far have to match too.
+pub fn drop_same_file(found: Found, move all: Vec<Candidate>) -> Vec<Candidate> {
     all.sort_by { x, y =>
         if x.volume != y.volume { return x.volume.cmp(y.volume) }
         if x.id != y.id { return x.id.cmp(y.id) }
-        x.file.cmp(y.file)
+        order(x, y)
     }
     let out: Vec<Candidate> = []
+    let paths: Set<str> = Set.new()
     for c in move all {
+        if !has_id(c) {
+            if paths.insert(std.text.ascii_lower_str(path_of(found, found.files[c.file.to_u64()]))) { out.push(move c) }
+            continue
+        }
         if !out.is_empty() {
             let last = out[out.len() - 1]
-            if last.volume == c.volume && last.id == c.id { continue }
+            if last.volume == c.volume && last.id == c.id && last.size == c.size && last.print == c.print { continue }
         }
         out.push(move c)
     }
@@ -136,7 +147,7 @@ pub fn find_equal(mut found: Found) -> Report needs { Win } {
     for c in move same_size {
         if read_print(mut found, mut c, HEAD, mut buffer, mut report.read) { heads.push(move c) }
     }
-    heads = drop_same_file(move heads)
+    heads = drop_same_file(found, move heads)
     heads.sort_by { x, y => order(x, y) }
     heads = keep_repeated(move heads)
     heads.sort_by { x, y => x.file.cmp(y.file) }

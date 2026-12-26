@@ -42,6 +42,9 @@ try:
     msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1000)
     c, o, e = run(base); chk('locked file: says so and goes on', c == 1 and 'in use' in e and '6 groups' in o, (c, e, o[-200:]))
     lock.close()
+    denied = base + '\\b\\photo (1).jpg'; subprocess.run(['icacls', denied, '/deny', '*S-1-1-0:(RD)'], capture_output=True, check=True)
+    c, o, e = run(base); chk('access denied: says so and goes on', c == 1 and 'access denied' in e and '6 groups' in o, (c, e, o[-200:]))
+    subprocess.run(['icacls', denied, '/remove:d', '*S-1-1-0'], capture_output=True, check=True)
     before = {(d, f) for d, _, fs in os.walk(base) for f in fs}; run(base)
     chk('touches nothing', before == {(d, f) for d, _, fs in os.walk(base) for f in fs})
 finally:

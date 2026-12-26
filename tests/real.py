@@ -1,6 +1,7 @@
 """Runs the real program on a folder with known duplicates. Usage: python tests/real.py bdupes.exe"""
 import json, os, subprocess, sys, tempfile, shutil
 X = os.path.abspath(sys.argv[1])
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 base = tempfile.mkdtemp(prefix='bdupes-', dir=os.path.dirname(os.path.abspath(__file__)))
 def run(*a):
     r = subprocess.run([X, *a], capture_output=True, timeout=60)

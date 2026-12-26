@@ -1,0 +1,75 @@
+namespace bdupes
+
+priv fn candidate(file: u32, size: u64, a: u64, id: u64) -> Candidate {
+    Candidate { file, size, print: Print { a, b: 0 }, volume: 1, id }
+}
+
+test "sizes" {
+    assert parse_size("500") == .Some(500)
+    assert parse_size("10k") == .Some(10_240)
+    assert parse_size("4MB") == .Some(4_194_304)
+    assert parse_size("1g") == .Some(1_073_741_824)
+    assert parse_size("") == .None
+    assert parse_size("mb") == .None
+    assert parse_size("-1") == .None
+    assert parse_size("99999999999999g") == .None
+}
+
+test "sizes in words" {
+    assert show_size(0) == "0 bytes"
+    assert show_size(1023) == "1023 bytes"
+    assert show_size(1536) == "1.5 KB"
+    assert show_size(1_073_741_824) == "1.0 GB"
+}
+
+test "arguments" {
+    assert parse([]) is .Help
+    assert parse(["--json"]) is .Help
+    assert parse(["a", "--min"]) is .Wrong(_)
+    assert parse(["a", "--min", "big"]) is .Wrong(_)
+    assert parse(["a", "--delete"]) is .Wrong(_)
+    let .Scan(o) = parse(["a", "--min", "0", "b", "--json"]) else { return }
+    assert o.roots.len() == 2
+    assert o.min == 1
+    assert o.json
+}
+
+test "only repeated files stay" {
+    let all: Vec<Candidate> = [candidate(0, 9, 1, 1), candidate(1, 9, 2, 2), candidate(2, 9, 1, 3), candidate(3, 5, 1, 4)]
+    all.sort_by { x, y => order(x, y) }
+    let kept = keep_repeated(move all)
+    assert kept.len() == 2
+    assert kept[0].file == 0
+    assert kept[1].file == 2
+}
+
+test "hard links count once" {
+    let kept = drop_same_file([candidate(0, 9, 1, 7), candidate(1, 9, 1, 7), candidate(2, 9, 1, 8)])
+    assert kept.len() == 2
+    assert kept[0].file == 0
+}
+
+test "long paths" {
+    assert long_path("C:\\a") == "\\\\?\\C:\\a"
+    assert long_path("\\\\pc\\share\\a") == "\\\\?\\UNC\\pc\\share\\a"
+    assert long_path("\\\\?\\C:\\a") == "\\\\?\\C:\\a"
+    assert join("C:\\", "a") == "C:\\a"
+    assert join("C:\\a", "b") == "C:\\a\\b"
+}
+
+test "names go to Windows and back" {
+    let bytes: Vec<u8> = []
+    for u in wide("añ€😀.txt") {
+        bytes.push((u & 0xFF).to_u8())
+        bytes.push((u >> 8).to_u8())
+    }
+    let back = ""
+    push_wide(mut back, bytes)
+    assert back == "añ€😀.txt"
+}
+
+test "json text" {
+    let out = ""
+    push_json(mut out, "C:\\ñ\"\n")
+    assert out == "\"C:\\\\ñ\\\"\\u000a\""
+}

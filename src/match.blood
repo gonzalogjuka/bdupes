@@ -1,0 +1,169 @@
+/// Finding equal files: same size, then same beginning, then same content from start to end.
+namespace bdupes
+
+/// Enough to tell most different files apart in a single short read.
+pub const HEAD: u64 = 65_536
+const BLOCK: u64 = 1_048_576
+
+@derive(Copy, Eq, Show)
+pub struct Print { a: u64, b: u64 }
+
+pub struct Candidate {
+    pub file: u32
+    pub size: u64
+    pub print: Print
+    pub volume: u32
+    pub id: u64
+}
+
+pub struct Group {
+    pub size: u64
+    pub paths: Vec<str>
+}
+
+pub struct Report {
+    pub groups: Vec<Group> = []
+    pub freeable: u64 = 0
+    pub read: u64 = 0
+}
+
+priv fn print_of(h: std.hash.Blake3) -> Print {
+    let d = h.finish()
+    let a: u64 = 0
+    let b: u64 = 0
+    for i in 0..8 {
+        a = (a << 8) | d[i].to_u64()
+        b = (b << 8) | d[i + 8].to_u64()
+    }
+    Print { a, b }
+}
+
+pub fn order(x: Candidate, y: Candidate) -> Ordering {
+    if x.size != y.size { return y.size.cmp(x.size) }
+    if x.print.a != y.print.a { return x.print.a.cmp(y.print.a) }
+    if x.print.b != y.print.b { return x.print.b.cmp(y.print.b) }
+    x.file.cmp(y.file)
+}
+
+/// Keeps only the candidates that still have an equal, given a sorted list.
+pub fn keep_repeated(move all: Vec<Candidate>) -> Vec<Candidate> {
+    let n = all.len()
+    let keep: Vec<bool> = Vec.with_capacity(n)
+    for i in 0..n {
+        let before = i > 0 && all[i - 1].size == all[i].size && all[i - 1].print == all[i].print
+        let after = i + 1 < n && all[i + 1].size == all[i].size && all[i + 1].print == all[i].print
+        keep.push(before || after)
+    }
+    let out: Vec<Candidate> = []
+    let i: u64 = 0
+    for c in move all {
+        if keep[i] { out.push(move c) }
+        i += 1
+    }
+    out
+}
+
+/// Two names of one file on disk (hard links, or a folder given twice) take space once: keep one.
+pub fn drop_same_file(move all: Vec<Candidate>) -> Vec<Candidate> {
+    all.sort_by { x, y =>
+        if x.volume != y.volume { return x.volume.cmp(y.volume) }
+        if x.id != y.id { return x.id.cmp(y.id) }
+        x.file.cmp(y.file)
+    }
+    let out: Vec<Candidate> = []
+    for c in move all {
+        if !out.is_empty() {
+            let last = out[out.len() - 1]
+            if last.volume == c.volume && last.id == c.id { continue }
+        }
+        out.push(move c)
+    }
+    out
+}
+
+/// Hashes up to `limit` bytes and fills in the file's identity. `false` if it could not be read whole.
+priv fn read_print(mut found: Found, mut c: Candidate, limit: u64, mut buffer: [u8], mut total: u64) -> bool needs { Win } {
+    let path = path_of(found, found.files[c.file.to_u64()])
+    let file = open_to_read(path)
+    if file == INVALID {
+        found.problems.push("$path: ${explain(Win.last_error())}")
+        return false
+    }
+    defer { let _ = Win.close(file) }
+    // BY_HANDLE_FILE_INFORMATION: volume at 28, size at 32, identity at 44.
+    let info: [u8; 52] = [0; 52]
+    if Win.file_info(file, mut info) == 0 {
+        found.problems.push("$path: ${explain(Win.last_error())}")
+        return false
+    }
+    c.volume = u32_at(info, 28)
+    c.id = split_u64_at(info, 44)
+    let h = std.hash.Blake3.new()
+    let left = std.num.min(limit, c.size)
+    let changed = split_u64_at(info, 32) != c.size
+    while left > 0 && !changed {
+        let want = std.num.min(left, buffer.len())
+        let got: u32 = 0
+        if Win.read_file(file, mut buffer[0..want], want.to_u32(), mut got, 0) == 0 {
+            found.problems.push("$path: ${explain(Win.last_error())}")
+            return false
+        }
+        if got == 0 { changed = true }
+        h.update(buffer[0..got.to_u64()])
+        left -= got.to_u64()
+        total += got.to_u64()
+    }
+    if changed {
+        found.problems.push("$path: changed while it was being read")
+        return false
+    }
+    c.print = print_of(h)
+    true
+}
+
+pub fn find_equal(mut found: Found) -> Report needs { Win } {
+    let report = Report {}
+    let same_size: Vec<Candidate> = []
+    for i in 0..found.files.len() {
+        same_size.push(Candidate { file: i.to_u32(), size: found.files[i].size, print: Print { a: 0, b: 0 }, volume: 0, id: 0 })
+    }
+    same_size.sort_by { x, y => order(x, y) }
+    same_size = keep_repeated(move same_size)
+    // From here on files are read in the order they were listed, which is kinder to hard disks.
+    same_size.sort_by { x, y => x.file.cmp(y.file) }
+    let buffer: Vec<u8> = Vec.filled(BLOCK, 0)
+    let heads: Vec<Candidate> = []
+    for c in move same_size {
+        if read_print(mut found, mut c, HEAD, mut buffer, mut report.read) { heads.push(move c) }
+    }
+    heads = drop_same_file(move heads)
+    heads.sort_by { x, y => order(x, y) }
+    heads = keep_repeated(move heads)
+    heads.sort_by { x, y => x.file.cmp(y.file) }
+    let equal: Vec<Candidate> = []
+    for c in move heads {
+        // Up to HEAD bytes the first pass already read everything.
+        if c.size <= HEAD || read_print(mut found, mut c, c.size, mut buffer, mut report.read) { equal.push(move c) }
+    }
+    equal.sort_by { x, y => order(x, y) }
+    equal = keep_repeated(move equal)
+    let last: Option<Print> = .None
+    for c in equal {
+        let path = path_of(found, found.files[c.file.to_u64()])
+        let n = report.groups.len()
+        if last == .Some(c.print) && report.groups[n - 1].size == c.size {
+            report.groups[n - 1].paths.push(path)
+            report.freeable += c.size
+        } else {
+            report.groups.push(Group { size: c.size, paths: [path] })
+            last = .Some(c.print)
+        }
+    }
+    report.groups.sort_by { x, y =>
+        let a = x.size * (x.paths.len() - 1)
+        let b = y.size * (y.paths.len() - 1)
+        if a != b { return b.cmp(a) }
+        x.paths[0].cmp(y.paths[0])
+    }
+    report
+}

@@ -1,0 +1,5 @@
+*.exe
+*.db
+.blood/
+bench/out.json*
+__pycache__/

@@ -1,0 +1,73 @@
+/// Listing folders. Windows hands over names and sizes together, so files are not touched here.
+namespace bdupes
+
+/// One file. The folder is kept once in `Found.dirs` to save memory.
+pub struct Item {
+    pub dir: u32
+    pub name: str
+    pub size: u64
+}
+
+pub struct Found {
+    pub dirs: Vec<str> = []
+    pub files: Vec<Item> = []
+    pub problems: Vec<str> = []
+    pub cloud_only: u64 = 0
+}
+
+const DIRECTORY: u32 = 0x10
+const REPARSE: u32 = 0x400
+/// Offline, recall on open, recall on data access: reading these would download them.
+const NOT_HERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000
+/// Set in the tag of links and junctions, which point somewhere else.
+const NAME_SURROGATE: u32 = 0x2000_0000
+
+pub fn join(dir: str, name: str) -> str {
+    if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" }
+}
+
+pub fn path_of(found: Found, item: Item) -> str { join(found.dirs[item.dir.to_u64()], item.name) }
+
+pub fn walk(mut found: Found, root: str, min: u64) needs { Win } {
+    // WIN32_FIND_DATAW: attributes at 0, size at 28, link tag at 36, name at 44.
+    let entry: Vec<u8> = Vec.filled(592, 0)
+    let pending: Vec<str> = [root.clone()]
+    while !pending.is_empty() {
+        let dir = pending.pop() ?? break
+        let find = Win.find_first(wide(long_path(join(dir, "*"))), 1, mut entry, 0, 0, 2)
+        if find == INVALID {
+            let code = Win.last_error()
+            // An empty drive answers "not found"; a folder always has at least "." inside.
+            if code != 2 { found.problems.push("$dir: ${explain(code)}") }
+            continue
+        }
+        let index = found.dirs.len().to_u32()
+        let below: Vec<str> = []
+        let more: i32 = 1
+        while more != 0 {
+            let flags = u32_at(entry, 0)
+            let is_link = flags & REPARSE != 0 && u32_at(entry, 36) & NAME_SURROGATE != 0
+            if !is_link {
+                let name = ""
+                push_wide(mut name, entry.view_of()[44..564])
+                if flags & DIRECTORY != 0 {
+                    if name != "." && name != ".." { below.push(join(dir, name)) }
+                } else {
+                    let size = split_u64_at(entry, 28)
+                    if size >= min {
+                        if flags & NOT_HERE != 0 { found.cloud_only += 1 } else {
+                            found.files.push(Item { dir: index, name, size })
+                        }
+                    }
+                }
+            }
+            more = Win.find_next(find, mut entry)
+        }
+        let code = Win.last_error()
+        if code != 18 { found.problems.push("$dir: ${explain(code)}") }
+        let _ = Win.find_close(find)
+        found.dirs.push(move dir)
+        // Last in, first out: turn them around to visit folders in the order Windows gave them.
+        while !below.is_empty() { pending.push(below.pop() ?? break) }
+    }
+}

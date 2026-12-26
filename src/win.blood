@@ -1,0 +1,101 @@
+/// The Windows calls `bdupes` needs, all of them read-only.
+namespace bdupes
+
+pub extern service Win {
+    fn full_path(@ptr name: [u16], size: u32, @ptr mut out: [u16], file_part: u64) -> u32 = "GetFullPathNameW";
+    fn find_first(@ptr pattern: [u16], level: u32, @ptr mut entry: [u8], search: u32, filter: u64, flags: u32) -> u64 = "FindFirstFileExW";
+    fn find_next(find: u64, @ptr mut entry: [u8]) -> i32 = "FindNextFileW";
+    fn find_close(find: u64) -> i32 = "FindClose";
+    fn create_file(@ptr name: [u16], access: u32, share: u32, security: u64, creation: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn read_file(file: u64, @ptr mut into: [u8], size: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile";
+    fn file_info(file: u64, @ptr mut info: [u8]) -> i32 = "GetFileInformationByHandle";
+    fn close(handle: u64) -> i32 = "CloseHandle";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+pub const INVALID: u64 = std.u64.MAX
+const GENERIC_READ: u32 = 0x8000_0000
+const SHARE_ALL: u32 = 7
+const OPEN_EXISTING: u32 = 3
+const SEQUENTIAL: u32 = 0x0800_0000
+
+pub fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// Windows splits 64-bit numbers in two fields, the high half first.
+pub fn split_u64_at(b: [u8], at: u64) -> u64 {
+    (u32_at(b, at).to_u64() << 32) | u32_at(b, at + 4).to_u64()
+}
+
+/// Adds the UTF-16 text at the start of `b`, up to the first zero. Broken names get U+FFFD.
+pub fn push_wide(mut out: str, b: [u8]) {
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let c = b[i].to_u32() | (b[i + 1].to_u32() << 8)
+        i += 2
+        if c == 0 { return }
+        if c >= 0xD800 && c < 0xE000 {
+            let low: u32 = if c < 0xDC00 && i + 1 < b.len() { b[i].to_u32() | (b[i + 1].to_u32() << 8) } else { 0 }
+            if low >= 0xDC00 && low < 0xE000 {
+                out.push_char(std.text.Char(0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00)))
+                i += 2
+            } else {
+                out.push_char(std.text.Char(0xFFFD))
+            }
+        } else {
+            out.push_char(std.text.Char(c))
+        }
+    }
+}
+
+/// UTF-16 with a final zero, as Windows wants it.
+pub fn wide(text: str) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(text.len() + 1)
+    for c: u32 in text.chars() {
+        if c < 0x10000 {
+            out.push(c.to_u16())
+        } else {
+            out.push((0xD800 + ((c - 0x10000) >> 10)).to_u16())
+            out.push((0xDC00 + ((c - 0x10000) & 0x3FF)).to_u16())
+        }
+    }
+    out.push(0)
+    out
+}
+
+/// The spelling that lets Windows open paths longer than 260 letters.
+pub fn long_path(path: str) -> str {
+    if path.starts_with("\\\\?\\") || path.starts_with("\\\\.\\") { return path.clone() }
+    if path.starts_with("\\\\") { return "\\\\?\\UNC\\${path[2..]}" }
+    "\\\\?\\$path"
+}
+
+pub fn absolute(path: str) -> Option<str> needs { Win } {
+    let out: Vec<u16> = Vec.filled(32_768, 0)
+    let len = Win.full_path(wide(path), 32_768, mut out, 0).to_u64()
+    if len == 0 || len >= 32_768 { return .None }
+    let bytes: Vec<u8> = Vec.with_capacity(len * 2)
+    for i in 0..len {
+        bytes.push((out[i] & 0xFF).to_u8())
+        bytes.push((out[i] >> 8).to_u8())
+    }
+    let text = ""
+    push_wide(mut text, bytes)
+    // "C:\folder\" and "C:\folder" are the same place; "C:\" needs its slash.
+    if text.len() > 3 && text.ends_with("\\") { return .Some(text[0..text.len() - 1].clone()) }
+    .Some(text)
+}
+
+pub fn open_to_read(path: str) -> u64 needs { Win } {
+    Win.create_file(wide(long_path(path)), GENERIC_READ, SHARE_ALL, 0, OPEN_EXISTING, SEQUENTIAL, 0)
+}
+
+pub fn explain(code: u32) -> str {
+    match code {
+        2 | 3 => "not found"
+        5 => "access denied"
+        32 | 33 => "in use by another program"
+        _ => "Windows error $code"
+    }
+}

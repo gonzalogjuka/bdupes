@@ -1,0 +1,52 @@
+namespace bdupes
+
+const HELP: str = """
+bdupes - find files with the same content. It only reads: it never deletes anything.
+
+  bdupes C:\\Users\\me\\Pictures          list the equal files, biggest waste first
+  bdupes D:\\ E:\\Backup --min 1MB       several folders, only files of 1 MB or more
+  bdupes . --summary                    just the totals
+  bdupes . --json                       for other programs
+
+Links and junctions are not followed, and files that are only in the cloud are not downloaded.
+Several names for one file on disk (hard links) count as one, because they take space once.
+
+Exit codes: 0 done, 1 some files or folders could not be read, 2 wrong arguments.
+"""
+
+priv fn scan(o: Options) -> u8 needs { Win, std.sys.Stdio } fails { std.sys.IoError } {
+    let found = Found {}
+    for r in o.roots {
+        let .Some(root) = absolute(r) else {
+            found.problems.push("$r: not a valid path")
+            continue
+        }
+        walk(mut found, root, o.min)
+    }
+    let report = find_equal(mut found)
+    std.sys.Stdio.write_out(if o.json { render_json(report, found) } else { render(report, found, o.summary) })?
+    let n = found.problems.len()
+    if n == 0 { return 0 }
+    if !o.json {
+        std.sys.Stdio.eprintln("Could not read $n:")
+        for i in 0..std.num.min(n, 10) { std.sys.Stdio.eprintln("  ${found.problems[i]}") }
+        if n > 10 { std.sys.Stdio.eprintln("  and ${n - 10} more (--json lists them all)") }
+    }
+    1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Win } {
+        try {
+            match parse(std.os.args()) {
+                .Help => { std.sys.Stdio.write_out(HELP)?; 0 }
+                .Version => { std.sys.Stdio.write_out("bdupes 0.1.0\n")?; 0 }
+                .Scan(o) => scan(o)?
+                .Wrong(why) => {
+                    std.sys.Stdio.eprintln("$why\nRun 'bdupes --help' to see how it works.")
+                    2
+                }
+            }
+        } catch { std.sys.IoError { .. } => 1 }
+    }
+}

@@ -1,0 +1,129 @@
+/// Arguments in, text out.
+namespace bdupes
+
+pub struct Options {
+    pub roots: Vec<str> = []
+    pub min: u64 = 1
+    pub json: bool = false
+    pub summary: bool = false
+}
+
+pub enum Command {
+    Help
+    Version
+    Scan(Options)
+    Wrong(str)
+}
+
+/// "500", "10k", "4MB", "1g".
+pub fn parse_size(text: str) -> Option<u64> {
+    let t = std.text.ascii_lower_str(text)
+    if t.ends_with("b") { t = t[0..t.len() - 1].clone() }
+    let unit: u64 = if t.ends_with("k") { 1 << 10 } else if t.ends_with("m") { 1 << 20 } else if t.ends_with("g") { 1 << 30 } else { 1 }
+    if unit > 1 { t = t[0..t.len() - 1].clone() }
+    let n = std.num.parse_u64(t) ?? return .None
+    if n > std.u64.MAX / unit { return .None }
+    .Some(n * unit)
+}
+
+pub fn parse(args: Vec<str>) -> Command {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        match a {
+            "-h" | "--help" => { return .Help }
+            "--version" => { return .Version }
+            "--json" => { o.json = true }
+            "--summary" => { o.summary = true }
+            "--min" => {
+                if i >= args.len() { return .Wrong("--min needs a size, for example --min 1MB.") }
+                let .Some(n) = parse_size(args[i]) else { return .Wrong("'${args[i]}' is not a size. Use for example 500, 10KB or 4MB.") }
+                o.min = std.num.max(n, 1)
+                i += 1
+            }
+            _ if a.starts_with("-") => { return .Wrong("Unknown option $a.") }
+            _ => { o.roots.push(a.clone()) }
+        }
+    }
+    if o.roots.is_empty() { return .Help }
+    .Scan(o)
+}
+
+pub fn show_size(n: u64) -> str {
+    let unit: u64 = 1
+    let name = "bytes"
+    for next in ["KB", "MB", "GB", "TB"] {
+        if n / unit < 1024 { break }
+        unit *= 1024
+        name = next.clone()
+    }
+    if unit == 1 { return "$n bytes" }
+    "${n / unit}.${n % unit * 10 / unit} $name"
+}
+
+pub fn push_json(mut out: str, text: str) {
+    out.push("\"")
+    for c in text.chars() {
+        let n: u32 = c
+        if n == 0x22 || n == 0x5C {
+            out.push("\\")
+            out.push_char(c)
+        } else if n < 0x20 {
+            let hex = "0123456789abcdef"
+            let low = (n & 15).to_u64()
+            out.push(if n < 16 { "\\u000" } else { "\\u001" })
+            out.push(hex[low..low + 1])
+        } else {
+            out.push_char(c)
+        }
+    }
+    out.push("\"")
+}
+
+pub fn render_json(r: Report, found: Found) -> str {
+    let out = "{\"files\":${found.files.len()},\"freeable\":${r.freeable},\"cloud_only\":${found.cloud_only},\"groups\":["
+    let first = true
+    for g in r.groups {
+        out.push(if first { "\n" } else { ",\n" })
+        first = false
+        out.push("{\"size\":${g.size},\"paths\":")
+        push_list(mut out, g.paths)
+        out.push("}")
+    }
+    out.push("\n],\"problems\":")
+    push_list(mut out, found.problems)
+    out.push("}\n")
+    out
+}
+
+priv fn push_list(mut out: str, items: Vec<str>) {
+    out.push("[")
+    let first = true
+    for p in items {
+        if !first { out.push(",") }
+        first = false
+        push_json(mut out, p)
+    }
+    out.push("]")
+}
+
+pub fn render(r: Report, found: Found, summary: bool) -> str {
+    let out = ""
+    let extra: u64 = 0
+    for g in r.groups {
+        extra += g.paths.len() - 1
+        if summary { continue }
+        out.push("${g.paths.len()} copies of ${show_size(g.size)}, ${show_size(g.size * (g.paths.len() - 1))} to free\n")
+        for p in g.paths {
+            out.push("  ")
+            out.push(p)
+            out.push("\n")
+        }
+        out.push("\n")
+    }
+    out.push("${found.files.len()} files checked, ${r.groups.len()} groups of equal files, $extra extra copies, ${show_size(r.freeable)} to free.\n")
+    if found.cloud_only > 0 { out.push("${found.cloud_only} files are only in the cloud and were not downloaded to check them.\n") }
+    out
+}

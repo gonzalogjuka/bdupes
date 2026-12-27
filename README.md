@@ -58,7 +58,7 @@ bdupes . --json                      for other programs
 
 ## Build
 
-With Blood 0.0.23 ([bloodup](https://github.com/gonzalogjuka/bloodup) installs it on Windows):
+With Blood 0.0.25 ([bloodup](https://github.com/gonzalogjuka/bloodup) installs it on Windows):
 
 ```
 blood test --engine vm

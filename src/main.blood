@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         try {
             match parse(std.os.args()) {
                 .Help => { std.sys.Stdio.write_out(HELP)?; 0 }
-                .Version => { std.sys.Stdio.write_out("bdupes 0.1.0\n")?; 0 }
+                .Version => { std.sys.Stdio.write_out("bdupes 0.1.1\n")?; 0 }
                 .Scan(o) => scan(o)?
                 .Wrong(why) => {
                     std.sys.Stdio.eprintln("$why\nRun 'bdupes --help' to see how it works.")

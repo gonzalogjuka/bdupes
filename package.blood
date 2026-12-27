@@ -2,7 +2,8 @@
 /// calls below has nothing that can write, move or delete a file.
 Package {
     name: "bdupes"
-    version: "0.1.0"
+    version: "0.1.1"
+    toolchain: "0.0.23"
     src: "src"
     entry: "bdupes.main"
     caps: [.Env, .Stdio]

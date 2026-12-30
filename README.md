@@ -1,5 +1,7 @@
 # bdupes
 
+[![BloodPkg](https://bloodpkg.org/badge/gonzalogjuka/bdupes.svg)](https://bloodpkg.org/pkg/gonzalogjuka/bdupes/)
+
 Finds files with the same content on Windows. A small [Blood](https://github.com/anomalyco/blood) rewrite of the
 "Contents" scan of [dupeGuru](https://github.com/arsenetar/dupeguru), for the terminal.
 
